@@ -1,18 +1,17 @@
-use std::{convert::Infallible, net::SocketAddr};
+use std::net::SocketAddr;
 
 use another_ai_sdk::{
-    core::{
-        error::SdkError, message::Message, request::TextRequest, stream::StreamEvent,
-        tool::ToolDefinition, types::FinishReason,
-    },
+    core::{error::SdkError, tool::ToolDefinition},
     providers::openai::model::OpenAiChatModel,
     runtime::{
-        stream::stream_text,
+        message_stream::{
+            MESSAGE_STREAM_CACHE_CONTROL, MESSAGE_STREAM_CONTENT_TYPE,
+            MESSAGE_STREAM_PROTOCOL_HEADER, MESSAGE_STREAM_PROTOCOL_VERSION, MessageStreamOptions,
+            MessageStreamRequest, compose_text_request, stream_text_messages,
+        },
         tools::ToolRegistry,
-        turn::{ContinuationBuilder, TurnAccumulator},
     },
 };
-use async_stream::stream;
 use axum::{
     Json, Router,
     body::Body,
@@ -21,43 +20,16 @@ use axum::{
     response::{IntoResponse, Response},
     routing::{get, post},
 };
-use bytes::Bytes;
-use futures_util::{Stream, StreamExt};
-use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::net::TcpListener;
 use tracing_subscriber::fmt;
 
-const MAX_MODEL_STEPS: usize = 5;
-
-type SseChunk = Result<Bytes, Infallible>;
+const SYSTEM_PROMPT: &str = "You are a concise demo chatbot running behind an Axum server. Use tools when they are relevant, then explain the result naturally.";
 
 #[derive(Clone)]
 struct AppState {
     model: OpenAiChatModel,
     tools: ToolRegistry,
-}
-
-#[derive(Debug, Deserialize)]
-struct ChatRequest {
-    messages: Vec<UiMessage>,
-}
-
-#[derive(Debug, Deserialize)]
-struct UiMessage {
-    role: String,
-    #[serde(default)]
-    parts: Vec<UiPart>,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(tag = "type", rename_all = "kebab-case")]
-enum UiPart {
-    Text {
-        text: String,
-    },
-    #[serde(other)]
-    Other,
 }
 
 #[tokio::main]
@@ -93,215 +65,19 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 async fn chat_handler(
     State(state): State<AppState>,
-    Json(input): Json<ChatRequest>,
+    Json(input): Json<MessageStreamRequest>,
 ) -> impl IntoResponse {
-    let stream = chat_stream(state, input);
+    let options = MessageStreamOptions::default();
+    let request = compose_text_request(input, SYSTEM_PROMPT, options, state.tools.definitions());
+    let stream = stream_text_messages(state.model, request, state.tools, options);
 
     Response::builder()
         .status(StatusCode::OK)
-        .header(header::CONTENT_TYPE, "text/event-stream")
-        .header(header::CACHE_CONTROL, "no-cache")
-        .header("x-vercel-ai-ui-message-stream", "v1")
+        .header(header::CONTENT_TYPE, MESSAGE_STREAM_CONTENT_TYPE)
+        .header(header::CACHE_CONTROL, MESSAGE_STREAM_CACHE_CONTROL)
+        .header(MESSAGE_STREAM_PROTOCOL_HEADER, MESSAGE_STREAM_PROTOCOL_VERSION)
         .body(Body::from_stream(stream))
         .unwrap()
-}
-
-fn chat_stream(
-    state: AppState,
-    input: ChatRequest,
-) -> impl Stream<Item = Result<Bytes, Infallible>> + Send + 'static {
-    stream! {
-        yield sse(json!({ "type": "start", "messageId": message_id() }));
-
-        let mut request = TextRequest::builder()
-            .messages(ui_messages_to_sdk_messages(input.messages))
-            .max_output_tokens(800)
-            .temperature(0.7)
-            .tools(state.tools.definitions())
-            .build();
-
-        // Each step streams one model response. If it asks for tools, run them
-        // and build the next request with the assistant turn plus tool results.
-        for step_index in 0..MAX_MODEL_STEPS {
-            yield sse(json!({ "type": "start-step" }));
-
-            let sdk_stream = match stream_text(&state.model, request.clone()).await {
-                Ok(stream) => stream,
-                Err(error) => {
-                    for chunk in error_chunks(format!("SDK stream failed: {error}")) {
-                        yield chunk;
-                    }
-                    return;
-                }
-            };
-
-            let mut turn = TurnAccumulator::default();
-            let text_part_id = format!("text_{step_index}");
-            let mut text_started = false;
-            futures_util::pin_mut!(sdk_stream);
-
-            while let Some(event) = sdk_stream.next().await {
-                let event = match event {
-                    Ok(event) => event,
-                    Err(error) => {
-                        for chunk in error_chunks(format!("SDK event failed: {error}")) {
-                            yield chunk;
-                        }
-                        return;
-                    }
-                };
-
-                turn.push_event(event.clone());
-
-                for chunk in ui_chunks_for_sdk_event(event, &text_part_id, &mut text_started) {
-                    yield chunk;
-                }
-            }
-
-            if text_started {
-                yield sse(json!({ "type": "text-end", "id": text_part_id }));
-            }
-
-            let accumulated_turn = turn.into_accumulated();
-            let finish_reason = accumulated_turn.finish_reason.clone();
-            let tool_calls = accumulated_turn.tool_calls_cloned();
-            let assistant_parts = accumulated_turn.parts;
-
-            yield sse(json!({ "type": "finish-step" }));
-
-            if tool_calls.is_empty() {
-                yield sse(json!({
-                    "type": "finish",
-                    "finishReason": finish_reason_to_ai_sdk(&finish_reason),
-                }));
-                yield done();
-                return;
-            }
-
-            let mut builder =
-                ContinuationBuilder::from_request(request).with_assistant_turn(assistant_parts);
-
-            for call in &tool_calls {
-                let output = match state.tools.execute(call).await {
-                    Ok(output) => output,
-                    Err(error) => json!({ "error": error.to_string() }),
-                };
-                yield sse(json!({
-                    "type": "tool-output-available",
-                    "toolCallId": &call.id,
-                    "output": output,
-                }));
-                builder = builder.with_tool_result(&call.id, output.to_string());
-            }
-
-            request = builder.build();
-        }
-
-        yield sse(json!({
-            "type": "error",
-            "errorText": format!("Stopped after {MAX_MODEL_STEPS} tool/model steps to avoid an infinite loop.")
-        }));
-        yield sse(json!({ "type": "finish", "finishReason": "error" }));
-        yield done();
-    }
-}
-
-fn ui_chunks_for_sdk_event(
-    event: StreamEvent,
-    text_part_id: &str,
-    text_started: &mut bool,
-) -> Vec<SseChunk> {
-    match event {
-        StreamEvent::TextDelta(delta) => {
-            let mut chunks = Vec::new();
-
-            if !*text_started {
-                *text_started = true;
-                chunks.push(sse(json!({
-                    "type": "text-start",
-                    "id": text_part_id,
-                })));
-            }
-
-            chunks.push(sse(json!({
-                "type": "text-delta",
-                "id": text_part_id,
-                "delta": delta,
-            })));
-
-            chunks
-        }
-        StreamEvent::ToolCallStarted { id, name, .. } => vec![sse(json!({
-            "type": "tool-input-start",
-            "toolCallId": id,
-            "toolName": name,
-        }))],
-        StreamEvent::ToolCallDelta {
-            id,
-            index,
-            input_delta,
-        } => vec![sse(json!({
-            "type": "tool-input-delta",
-            "toolCallId": tool_call_id(id, index),
-            "inputTextDelta": input_delta,
-        }))],
-        StreamEvent::ToolCallReady {
-            id, name, input, ..
-        } => vec![sse(json!({
-            "type": "tool-input-available",
-            "toolCallId": id,
-            "toolName": name,
-            "input": input,
-        }))],
-        StreamEvent::Finished { .. } => Vec::new(),
-    }
-}
-
-fn error_chunks(error_text: String) -> Vec<SseChunk> {
-    vec![
-        sse(json!({ "type": "error", "errorText": error_text })),
-        sse(json!({ "type": "finish-step" })),
-        sse(json!({ "type": "finish", "finishReason": "error" })),
-        done(),
-    ]
-}
-
-fn tool_call_id(id: String, index: u32) -> String {
-    if id.is_empty() {
-        format!("tool_call_{index}")
-    } else {
-        id
-    }
-}
-
-fn ui_messages_to_sdk_messages(messages: Vec<UiMessage>) -> Vec<Message> {
-    let mut sdk_messages = vec![Message::system(
-        "You are a concise demo chatbot running behind an Axum server. Use tools when they are relevant, then explain the result naturally.",
-    )];
-
-    for message in messages {
-        let text = message
-            .parts
-            .into_iter()
-            .filter_map(|part| match part {
-                UiPart::Text { text } => Some(text),
-                UiPart::Other => None,
-            })
-            .collect::<Vec<_>>()
-            .join("\n");
-
-        if text.trim().is_empty() {
-            continue;
-        }
-
-        match message.role.as_str() {
-            "system" => sdk_messages.push(Message::system(text)),
-            "assistant" => sdk_messages.push(Message::assistant(text)),
-            _ => sdk_messages.push(Message::user(text)),
-        }
-    }
-
-    sdk_messages
 }
 
 fn demo_tool_registry() -> ToolRegistry {
@@ -374,31 +150,5 @@ fn fake_weather(location: &str) -> Value {
         json!({ "location": location, "forecast": "breezy with lake clouds", "temperature_c": 11 })
     } else {
         json!({ "location": location, "forecast": "clear demo skies", "temperature_c": 21 })
-    }
-}
-
-fn sse(value: Value) -> SseChunk {
-    Ok(Bytes::from(format!("data: {value}\n\n")))
-}
-
-fn done() -> SseChunk {
-    Ok(Bytes::from_static(b"data: [DONE]\n\n"))
-}
-
-fn message_id() -> String {
-    let millis = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|duration| duration.as_millis())
-        .unwrap_or_default();
-    format!("msg_{millis}")
-}
-
-fn finish_reason_to_ai_sdk(reason: &FinishReason) -> &'static str {
-    match reason {
-        FinishReason::Stop => "stop",
-        FinishReason::Length => "length",
-        FinishReason::ContentFilter => "content-filter",
-        FinishReason::ToolUse => "tool-calls",
-        FinishReason::Other(_) => "other",
     }
 }

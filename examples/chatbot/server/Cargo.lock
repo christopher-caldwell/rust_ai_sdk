@@ -4,9 +4,11 @@ version = 4
 
 [[package]]
 name = "another-ai-sdk"
-version = "0.1.0"
+version = "0.0.2"
 dependencies = [
+ "async-stream",
  "async-trait",
+ "bytes",
  "eventsource-stream",
  "futures-core",
  "futures-util",
@@ -159,18 +161,13 @@ name = "chatbot-server"
 version = "0.1.0"
 dependencies = [
  "another-ai-sdk",
- "async-stream",
  "axum",
- "bytes",
  "dotenvy",
- "futures-util",
- "serde",
  "serde_json",
  "tokio",
  "tower-http",
  "tracing",
  "tracing-subscriber",
- "uuid",
 ]
 
 [[package]]
@@ -1496,16 +1493,6 @@ name = "utf8_iter"
 version = "1.0.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b6c140620e7ffbb22c2dee59cafe6084a59b5ffc27a8859a5f0d494b5d52b6be"
-
-[[package]]
-name = "uuid"
-version = "1.23.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ddd74a9687298c6858e9b88ec8935ec45d22e8fd5e6394fa1bd4e99a87789c76"
-dependencies = [
- "js-sys",
- "wasm-bindgen",
-]
 
 [[package]]
 name = "valuable"

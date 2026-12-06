@@ -78,7 +78,7 @@ impl OpenAiClient {
     ) -> Result<TextResult, SdkError> {
         request.validate()?;
 
-        let body = text_request_to_openai(model, request, false);
+        let body = text_request_to_openai(model, request, false)?;
         let url = format!("{}/chat/completions", self.base_url);
 
         let response = send_json_request(
@@ -104,7 +104,7 @@ impl OpenAiClient {
     ) -> Result<ChatResult, SdkError> {
         request.validate()?;
 
-        let body = text_request_to_openai(model, request, false);
+        let body = text_request_to_openai(model, request, false)?;
         let url = format!("{}/chat/completions", self.base_url);
 
         let response = send_json_request(
@@ -131,7 +131,7 @@ impl OpenAiClient {
     ) -> Result<TextEventStream, SdkError> {
         request.validate()?;
 
-        let body = text_request_to_openai(model, request, true);
+        let body = text_request_to_openai(model, request, true)?;
         let url = format!("{}/chat/completions", self.base_url);
 
         let response = send_json_request(
@@ -478,6 +478,7 @@ mod tests {
             temperature: Some(0.7),
             tools: vec![],
             tool_choice: None,
+            ..TextRequest::default()
         }
     }
 

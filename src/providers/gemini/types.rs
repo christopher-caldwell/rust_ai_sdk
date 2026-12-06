@@ -10,7 +10,7 @@ use crate::core::{
         ToolChoicePolicy, finish_reason_with_tool_override, remove_additional_properties,
         tool_choice_policy, unknown_finish_reason,
     },
-    request::TextRequest,
+    request::{Effort, TextRequest},
     result::{ChatResult, TextResult},
     types::{FinishReason, ResponseMetadata, Usage as TokenUsage},
 };
@@ -114,6 +114,14 @@ pub(super) struct GeminiGenerationConfig {
     pub max_output_tokens: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub temperature: Option<f32>,
+    #[serde(rename = "thinkingConfig", skip_serializing_if = "Option::is_none")]
+    pub thinking_config: Option<GeminiThinkingConfig>,
+}
+
+#[derive(Debug, Serialize)]
+pub(super) struct GeminiThinkingConfig {
+    #[serde(rename = "thinkingLevel")]
+    pub thinking_level: &'static str,
 }
 
 // ---------------------------------------------------------------------------
@@ -254,11 +262,20 @@ pub(super) fn text_request_to_gemini(
         }),
     };
 
-    let generation_config = if request.max_output_tokens.is_some() || request.temperature.is_some()
+    let thinking_config = request
+        .effort
+        .map(gemini_thinking_level)
+        .transpose()?
+        .map(|thinking_level| GeminiThinkingConfig { thinking_level });
+
+    let generation_config = if request.max_output_tokens.is_some()
+        || request.temperature.is_some()
+        || thinking_config.is_some()
     {
         Some(GeminiGenerationConfig {
             max_output_tokens: request.max_output_tokens,
             temperature: request.temperature,
+            thinking_config,
         })
     } else {
         None
@@ -279,6 +296,15 @@ pub(super) fn text_request_to_gemini(
         generation_config,
         system_instruction,
     })
+}
+
+fn gemini_thinking_level(effort: Effort) -> Result<&'static str, SdkError> {
+    match effort {
+        Effort::Low | Effort::Medium | Effort::High => Ok(effort.as_str()),
+        Effort::XHigh | Effort::Max => Err(SdkError::Validation(format!(
+            "Gemini thinkingLevel has no equivalent for Effort::{effort:?}",
+        ))),
+    }
 }
 
 fn gemini_role(role: &Role) -> &'static str {
@@ -592,6 +618,36 @@ mod tests {
         assert_eq!(json["contents"][0]["role"], "user");
         assert_eq!(json["contents"][1]["role"], "model");
         assert_eq!(json["contents"][2]["role"], "user");
+    }
+
+    #[test]
+    fn effort_serializes_as_thinking_level() {
+        let request = TextRequest::prompt("hello").with_effort(Effort::Low);
+        let json = serde_json::to_value(text_request_to_gemini(&request).unwrap()).unwrap();
+
+        assert_eq!(
+            json["generationConfig"]["thinkingConfig"]["thinkingLevel"],
+            "low"
+        );
+        assert!(json["generationConfig"].get("temperature").is_none());
+    }
+
+    #[test]
+    fn request_without_effort_has_no_thinking_config() {
+        let request = TextRequest::prompt("hello").with_temperature(0.2);
+        let json = serde_json::to_value(text_request_to_gemini(&request).unwrap()).unwrap();
+
+        assert!(json["generationConfig"].get("thinkingConfig").is_none());
+    }
+
+    #[test]
+    fn unsupported_effort_levels_are_rejected() {
+        for effort in [Effort::XHigh, Effort::Max] {
+            let request = TextRequest::prompt("hello").with_effort(effort);
+            let error = text_request_to_gemini(&request).unwrap_err();
+
+            assert!(matches!(error, SdkError::Validation(_)));
+        }
     }
 
     #[test]

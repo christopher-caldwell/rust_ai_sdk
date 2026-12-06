@@ -451,6 +451,7 @@ mod tests {
             temperature: Some(0.7),
             tools: vec![],
             tool_choice: None,
+            ..TextRequest::default()
         }
     }
 

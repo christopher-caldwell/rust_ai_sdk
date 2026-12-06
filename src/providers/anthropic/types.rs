@@ -28,6 +28,14 @@ pub(super) struct AnthropicRequest {
     pub tools: Vec<AnthropicTool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tool_choice: Option<AnthropicToolChoice>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub output_config: Option<AnthropicOutputConfig>,
+}
+
+#[derive(Debug, Serialize)]
+pub(super) struct AnthropicOutputConfig {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub effort: Option<&'static str>,
 }
 
 #[derive(Debug, Serialize)]
@@ -266,6 +274,9 @@ pub(super) fn text_request_to_anthropic(
         stream: if stream_mode { Some(true) } else { None },
         tools,
         tool_choice,
+        output_config: request.effort.map(|effort| AnthropicOutputConfig {
+            effort: Some(effort.as_str()),
+        }),
     }
 }
 
@@ -413,7 +424,34 @@ pub(super) fn anthropic_response_to_chat_result(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::core::request::Effort;
     use crate::core::tool::{ToolChoice, ToolDefinition};
+
+    #[test]
+    fn effort_serializes_as_output_config() {
+        for effort in [
+            Effort::Low,
+            Effort::Medium,
+            Effort::High,
+            Effort::XHigh,
+            Effort::Max,
+        ] {
+            let request = TextRequest::prompt("hello").with_effort(effort);
+            let json =
+                serde_json::to_value(text_request_to_anthropic("claude", &request, false)).unwrap();
+
+            assert_eq!(json["output_config"]["effort"], effort.as_str());
+        }
+    }
+
+    #[test]
+    fn request_without_effort_has_no_output_config() {
+        let request = TextRequest::prompt("hello");
+        let json =
+            serde_json::to_value(text_request_to_anthropic("claude", &request, false)).unwrap();
+
+        assert!(json.get("output_config").is_none());
+    }
 
     #[test]
     fn test_map_stop_reason() {
@@ -544,6 +582,7 @@ mod tests {
             temperature: None,
             tools: vec![],
             tool_choice: None,
+            effort: None,
         };
 
         let body = text_request_to_anthropic("claude", &req, false);
@@ -567,6 +606,7 @@ mod tests {
             temperature: None,
             tools: vec![],
             tool_choice: None,
+            effort: None,
         };
 
         let body = text_request_to_anthropic("claude", &req, false);

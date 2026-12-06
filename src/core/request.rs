@@ -23,6 +23,44 @@ pub struct TextRequest {
     pub tools: Vec<ToolDefinition>,
     /// Tool-selection policy.
     pub tool_choice: Option<ToolChoice>,
+    /// How much effort (thinking, output length) the model should spend.
+    ///
+    /// `None` (the default) leaves the setting out, so the model uses its own
+    /// default. Providers return [`SdkError::Validation`] for a level they have
+    /// no equivalent for; a level the provider has but the chosen model does
+    /// not support is reported by the provider API as a normal error.
+    pub effort: Option<Effort>,
+}
+
+/// Provider-neutral effort level.
+///
+/// Maps to Anthropic `output_config.effort`, OpenAI `reasoning_effort`, and
+/// Gemini `thinkingConfig.thinkingLevel`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Effort {
+    /// Lowest effort: fastest, fewest output tokens.
+    Low,
+    /// Medium effort.
+    Medium,
+    /// High effort.
+    High,
+    /// Extra-high effort.
+    XHigh,
+    /// Maximum effort.
+    Max,
+}
+
+impl Effort {
+    /// Lowercase wire name shared by most providers (`"low"`, `"xhigh"`, ...).
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Low => "low",
+            Self::Medium => "medium",
+            Self::High => "high",
+            Self::XHigh => "xhigh",
+            Self::Max => "max",
+        }
+    }
 }
 
 impl TextRequest {
@@ -79,6 +117,13 @@ impl TextRequest {
     /// Set the tool-selection policy.
     pub fn with_tool_choice(mut self, choice: ToolChoice) -> Self {
         self.tool_choice = Some(choice);
+        self
+    }
+
+    #[must_use]
+    /// Set the effort level.
+    pub fn with_effort(mut self, effort: Effort) -> Self {
+        self.effort = Some(effort);
         self
     }
 
@@ -154,6 +199,13 @@ impl TextRequestBuilder {
     /// Set the tool-selection policy.
     pub fn tool_choice(mut self, choice: ToolChoice) -> Self {
         self.request.tool_choice = Some(choice);
+        self
+    }
+
+    #[must_use]
+    /// Set the effort level.
+    pub fn effort(mut self, effort: Effort) -> Self {
+        self.request.effort = Some(effort);
         self
     }
 
@@ -476,6 +528,7 @@ mod tests {
                 json!({"type": "object"}),
             )])
             .tool_choice(ToolChoice::Auto)
+            .effort(Effort::Low)
             .build()
             .unwrap();
 
@@ -484,6 +537,7 @@ mod tests {
         assert_eq!(request.temperature, Some(0.2));
         assert_eq!(request.tools.len(), 1);
         assert!(matches!(request.tool_choice, Some(ToolChoice::Auto)));
+        assert_eq!(request.effort, Some(Effort::Low));
     }
 
     #[test]

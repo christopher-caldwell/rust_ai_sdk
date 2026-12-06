@@ -8,7 +8,7 @@ use crate::core::{
         ToolChoicePolicy, finish_reason_with_tool_override, tool_choice_policy,
         unknown_finish_reason,
     },
-    request::TextRequest,
+    request::{Effort, TextRequest},
     result::{ChatResult, TextResult},
     types::{FinishReason, ResponseMetadata, Usage as TokenUsage},
 };
@@ -35,6 +35,8 @@ pub(super) struct ChatCompletionRequest {
     pub tools: Vec<OaiTool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tool_choice: Option<OaiToolChoice>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reasoning_effort: Option<&'static str>,
 }
 
 #[derive(Debug, Serialize)]
@@ -214,7 +216,9 @@ pub(super) fn text_request_to_openai(
     model: &str,
     request: &TextRequest,
     stream_mode: bool,
-) -> ChatCompletionRequest {
+) -> Result<ChatCompletionRequest, SdkError> {
+    let reasoning_effort = request.effort.map(openai_reasoning_effort).transpose()?;
+
     let tools: Vec<OaiTool> = request
         .tools
         .iter()
@@ -244,7 +248,7 @@ pub(super) fn text_request_to_openai(
 
     let uses_completion_tokens = uses_max_completion_tokens(model);
 
-    ChatCompletionRequest {
+    Ok(ChatCompletionRequest {
         model: model.to_string(),
         messages: request
             .messages
@@ -272,6 +276,16 @@ pub(super) fn text_request_to_openai(
         },
         tools,
         tool_choice,
+        reasoning_effort,
+    })
+}
+
+fn openai_reasoning_effort(effort: Effort) -> Result<&'static str, SdkError> {
+    match effort {
+        Effort::Low | Effort::Medium | Effort::High | Effort::XHigh => Ok(effort.as_str()),
+        Effort::Max => Err(SdkError::Validation(
+            "OpenAI reasoning_effort has no equivalent for Effort::Max".to_string(),
+        )),
     }
 }
 
@@ -489,7 +503,8 @@ mod tests {
         .unwrap();
 
         let body =
-            serde_json::to_value(text_request_to_openai("gpt-5.4-nano", &request, true)).unwrap();
+            serde_json::to_value(text_request_to_openai("gpt-5.4-nano", &request, true).unwrap())
+                .unwrap();
 
         assert!(body.get("temperature").is_none());
         assert_eq!(body["max_completion_tokens"], 800);
@@ -584,6 +599,34 @@ mod tests {
     }
 
     #[test]
+    fn effort_serializes_as_reasoning_effort() {
+        let request = TextRequest::prompt("hello").with_effort(Effort::XHigh);
+        let json =
+            serde_json::to_value(text_request_to_openai("gpt-5.4", &request, false).unwrap())
+                .unwrap();
+
+        assert_eq!(json["reasoning_effort"], "xhigh");
+    }
+
+    #[test]
+    fn request_without_effort_has_no_reasoning_effort() {
+        let request = TextRequest::prompt("hello");
+        let json =
+            serde_json::to_value(text_request_to_openai("gpt-5.4", &request, false).unwrap())
+                .unwrap();
+
+        assert!(json.get("reasoning_effort").is_none());
+    }
+
+    #[test]
+    fn max_effort_is_rejected() {
+        let request = TextRequest::prompt("hello").with_effort(Effort::Max);
+        let error = text_request_to_openai("gpt-5.4", &request, false).unwrap_err();
+
+        assert!(matches!(error, SdkError::Validation(message) if message.contains("Effort::Max")));
+    }
+
+    #[test]
     fn test_tool_def_serialization() {
         let req = TextRequest {
             messages: vec![Message::user("hello")],
@@ -595,9 +638,10 @@ mod tests {
                 json!({ "type": "object", "properties": { "location": { "type": "string" } }, "required": ["location"] }),
             )],
             tool_choice: None,
+            ..TextRequest::default()
         };
 
-        let body = text_request_to_openai("gpt-4", &req, false);
+        let body = text_request_to_openai("gpt-4", &req, false).unwrap();
         assert_eq!(body.tools.len(), 1);
         assert_eq!(body.tools[0].tool_type, "function");
         assert_eq!(body.tools[0].function.name, "get_weather");
@@ -619,9 +663,10 @@ mod tests {
             temperature: None,
             tools: vec![],
             tool_choice: None,
+            ..TextRequest::default()
         };
 
-        let body = text_request_to_openai("gpt-5.4-nano", &req, false);
+        let body = text_request_to_openai("gpt-5.4-nano", &req, false).unwrap();
         let json = serde_json::to_value(&body).unwrap();
 
         assert_eq!(json["max_completion_tokens"], 10);
@@ -636,9 +681,10 @@ mod tests {
             temperature: None,
             tools: vec![],
             tool_choice: None,
+            ..TextRequest::default()
         };
 
-        let body = text_request_to_openai("gpt-4.1-mini", &req, false);
+        let body = text_request_to_openai("gpt-4.1-mini", &req, false).unwrap();
         let json = serde_json::to_value(&body).unwrap();
 
         assert_eq!(json["max_tokens"], 10);
@@ -653,8 +699,9 @@ mod tests {
             temperature: None,
             tools: vec![ToolDefinition::new("t", "desc", json!({}))],
             tool_choice: Some(crate::core::tool::ToolChoice::Auto),
+            ..TextRequest::default()
         };
-        let body = text_request_to_openai("gpt-4", &req, false);
+        let body = text_request_to_openai("gpt-4", &req, false).unwrap();
         let json = serde_json::to_value(&body).unwrap();
         assert_eq!(json["tool_choice"], "auto");
     }
@@ -667,8 +714,9 @@ mod tests {
             temperature: None,
             tools: vec![ToolDefinition::new("t", "desc", json!({}))],
             tool_choice: Some(crate::core::tool::ToolChoice::None),
+            ..TextRequest::default()
         };
-        let body = text_request_to_openai("gpt-4", &req, false);
+        let body = text_request_to_openai("gpt-4", &req, false).unwrap();
         let json = serde_json::to_value(&body).unwrap();
         assert_eq!(json["tool_choice"], "none");
     }
@@ -683,8 +731,9 @@ mod tests {
             tool_choice: Some(crate::core::tool::ToolChoice::Required {
                 name: "my_tool".to_string(),
             }),
+            ..TextRequest::default()
         };
-        let body = text_request_to_openai("gpt-4", &req, false);
+        let body = text_request_to_openai("gpt-4", &req, false).unwrap();
         let json = serde_json::to_value(&body).unwrap();
         assert_eq!(json["tool_choice"]["type"], "function");
         assert_eq!(json["tool_choice"]["function"]["name"], "my_tool");

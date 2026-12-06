@@ -51,7 +51,7 @@ pub mod prelude {
         error::{SdkError, TransportErrorKind},
         message::{Message, MessagePart, Role, ToolCall, ToolOutput, ToolResult},
         model::{LanguageModel, StreamingLanguageModel},
-        request::{TextRequest, TextRequestBuilder},
+        request::{Effort, TextRequest, TextRequestBuilder},
         result::{ChatResult, TextResult},
         stream::{StreamEvent, TextEventStream},
         tool::{ToolChoice, ToolDefinition},

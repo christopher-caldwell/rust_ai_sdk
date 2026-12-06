@@ -57,6 +57,14 @@ async fn main() -> Result<(), SdkError> {
 }
 ```
 
+### Effort
+
+`.effort(Effort::Low)` sets how much the model thinks. It is sent as Anthropic
+`output_config.effort`, OpenAI `reasoning_effort`, or Gemini
+`thinkingConfig.thinkingLevel`. A level the provider has no equivalent for
+(`Max` on OpenAI, `XHigh` or `Max` on Gemini) returns `SdkError::Validation`;
+a level the chosen model does not support comes back as the provider's error.
+
 For more info, see the detailed explanations in the
 [standalone examples](examples/standalone/README.md) and
 [chatbot example](examples/chatbot/README.md).

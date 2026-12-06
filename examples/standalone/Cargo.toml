@@ -52,3 +52,7 @@ path = "src/gemini/stream.rs"
 [[bin]]
 name = "gemini-tool-use"
 path = "src/gemini/tool_use.rs"
+
+[[bin]]
+name = "structured-output"
+path = "src/structured_output.rs"

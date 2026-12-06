@@ -36,6 +36,15 @@ pub(super) struct AnthropicRequest {
 pub(super) struct AnthropicOutputConfig {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub effort: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub format: Option<AnthropicOutputFormat>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(tag = "type")]
+pub(super) enum AnthropicOutputFormat {
+    #[serde(rename = "json_schema")]
+    JsonSchema { schema: Value },
 }
 
 #[derive(Debug, Serialize)]
@@ -274,10 +283,23 @@ pub(super) fn text_request_to_anthropic(
         stream: if stream_mode { Some(true) } else { None },
         tools,
         tool_choice,
-        output_config: request.effort.map(|effort| AnthropicOutputConfig {
-            effort: Some(effort.as_str()),
-        }),
+        output_config: output_config(request),
     }
+}
+
+fn output_config(request: &TextRequest) -> Option<AnthropicOutputConfig> {
+    if request.effort.is_none() && request.output_schema.is_none() {
+        return None;
+    }
+
+    Some(AnthropicOutputConfig {
+        effort: request.effort.map(|effort| effort.as_str()),
+        format: request.output_schema.as_ref().map(|output_schema| {
+            AnthropicOutputFormat::JsonSchema {
+                schema: output_schema.schema.clone(),
+            }
+        }),
+    })
 }
 
 fn system_text(msg: &Message) -> String {
@@ -445,6 +467,38 @@ mod tests {
     }
 
     #[test]
+    fn output_schema_serializes_as_output_config_format() {
+        let schema = serde_json::json!({
+            "type": "object",
+            "properties": { "score": { "type": "integer" } },
+            "required": ["score"],
+            "additionalProperties": false
+        });
+        let request = TextRequest::prompt("hello").with_output_schema(
+            crate::core::request::OutputSchema::new(schema.clone()).with_name("ignored"),
+        );
+        let json =
+            serde_json::to_value(text_request_to_anthropic("claude", &request, false)).unwrap();
+
+        assert_eq!(
+            json["output_config"],
+            serde_json::json!({ "format": { "type": "json_schema", "schema": schema } })
+        );
+    }
+
+    #[test]
+    fn effort_and_output_schema_share_output_config() {
+        let request = TextRequest::prompt("hello")
+            .with_effort(Effort::Low)
+            .with_output_schema(serde_json::json!({"type": "object"}));
+        let json =
+            serde_json::to_value(text_request_to_anthropic("claude", &request, false)).unwrap();
+
+        assert_eq!(json["output_config"]["effort"], "low");
+        assert_eq!(json["output_config"]["format"]["type"], "json_schema");
+    }
+
+    #[test]
     fn request_without_effort_has_no_output_config() {
         let request = TextRequest::prompt("hello");
         let json =
@@ -582,7 +636,7 @@ mod tests {
             temperature: None,
             tools: vec![],
             tool_choice: None,
-            effort: None,
+            ..TextRequest::default()
         };
 
         let body = text_request_to_anthropic("claude", &req, false);
@@ -606,7 +660,7 @@ mod tests {
             temperature: None,
             tools: vec![],
             tool_choice: None,
-            effort: None,
+            ..TextRequest::default()
         };
 
         let body = text_request_to_anthropic("claude", &req, false);

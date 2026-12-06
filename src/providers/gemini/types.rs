@@ -116,6 +116,10 @@ pub(super) struct GeminiGenerationConfig {
     pub temperature: Option<f32>,
     #[serde(rename = "thinkingConfig", skip_serializing_if = "Option::is_none")]
     pub thinking_config: Option<GeminiThinkingConfig>,
+    #[serde(rename = "responseMimeType", skip_serializing_if = "Option::is_none")]
+    pub response_mime_type: Option<&'static str>,
+    #[serde(rename = "responseJsonSchema", skip_serializing_if = "Option::is_none")]
+    pub response_json_schema: Option<Value>,
 }
 
 #[derive(Debug, Serialize)]
@@ -268,14 +272,22 @@ pub(super) fn text_request_to_gemini(
         .transpose()?
         .map(|thinking_level| GeminiThinkingConfig { thinking_level });
 
+    let response_json_schema = request
+        .output_schema
+        .as_ref()
+        .map(|output_schema| output_schema.schema.clone());
+
     let generation_config = if request.max_output_tokens.is_some()
         || request.temperature.is_some()
         || thinking_config.is_some()
+        || response_json_schema.is_some()
     {
         Some(GeminiGenerationConfig {
             max_output_tokens: request.max_output_tokens,
             temperature: request.temperature,
             thinking_config,
+            response_mime_type: response_json_schema.as_ref().map(|_| "application/json"),
+            response_json_schema,
         })
     } else {
         None
@@ -638,6 +650,32 @@ mod tests {
         let json = serde_json::to_value(text_request_to_gemini(&request).unwrap()).unwrap();
 
         assert!(json["generationConfig"].get("thinkingConfig").is_none());
+    }
+
+    #[test]
+    fn output_schema_serializes_as_response_json_schema() {
+        let schema = serde_json::json!({
+            "type": "object",
+            "properties": { "score": { "type": "integer" } },
+            "additionalProperties": false
+        });
+        let request = TextRequest::prompt("hello").with_output_schema(schema.clone());
+        let json = serde_json::to_value(text_request_to_gemini(&request).unwrap()).unwrap();
+
+        assert_eq!(
+            json["generationConfig"]["responseMimeType"],
+            "application/json"
+        );
+        assert_eq!(json["generationConfig"]["responseJsonSchema"], schema);
+    }
+
+    #[test]
+    fn request_without_output_schema_has_no_response_schema() {
+        let request = TextRequest::prompt("hello").with_temperature(0.2);
+        let json = serde_json::to_value(text_request_to_gemini(&request).unwrap()).unwrap();
+
+        assert!(json["generationConfig"].get("responseMimeType").is_none());
+        assert!(json["generationConfig"].get("responseJsonSchema").is_none());
     }
 
     #[test]

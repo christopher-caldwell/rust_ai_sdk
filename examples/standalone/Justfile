@@ -55,3 +55,11 @@ gemini-stream:
 # Non-streaming Gemini tool loop
 gemini-tool-use:
 	cargo run --bin gemini-tool-use
+
+# ──────────────────────────────────────────────
+# Cross-provider
+# ──────────────────────────────────────────────
+
+# Effort + JSON output against every provider with a key set
+structured-output:
+	cargo run --bin structured-output

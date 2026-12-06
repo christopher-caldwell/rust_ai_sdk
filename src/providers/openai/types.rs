@@ -37,6 +37,22 @@ pub(super) struct ChatCompletionRequest {
     pub tool_choice: Option<OaiToolChoice>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reasoning_effort: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub response_format: Option<OaiResponseFormat>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(tag = "type")]
+pub(super) enum OaiResponseFormat {
+    #[serde(rename = "json_schema")]
+    JsonSchema { json_schema: OaiJsonSchema },
+}
+
+#[derive(Debug, Serialize)]
+pub(super) struct OaiJsonSchema {
+    pub name: String,
+    pub schema: Value,
+    pub strict: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -277,8 +293,22 @@ pub(super) fn text_request_to_openai(
         tools,
         tool_choice,
         reasoning_effort,
+        response_format: request.output_schema.as_ref().map(|output_schema| {
+            OaiResponseFormat::JsonSchema {
+                json_schema: OaiJsonSchema {
+                    name: output_schema
+                        .name
+                        .clone()
+                        .unwrap_or_else(|| DEFAULT_SCHEMA_NAME.to_string()),
+                    schema: output_schema.schema.clone(),
+                    strict: true,
+                },
+            }
+        }),
     })
 }
+
+const DEFAULT_SCHEMA_NAME: &str = "response";
 
 fn openai_reasoning_effort(effort: Effort) -> Result<&'static str, SdkError> {
     match effort {
@@ -616,6 +646,45 @@ mod tests {
                 .unwrap();
 
         assert!(json.get("reasoning_effort").is_none());
+    }
+
+    #[test]
+    fn output_schema_serializes_as_response_format() {
+        let schema = json!({"type": "object", "additionalProperties": false});
+        let request = TextRequest::prompt("hello").with_output_schema(schema.clone());
+        let json =
+            serde_json::to_value(text_request_to_openai("gpt-5.4", &request, false).unwrap())
+                .unwrap();
+
+        assert_eq!(
+            json["response_format"],
+            json!({
+                "type": "json_schema",
+                "json_schema": { "name": "response", "schema": schema, "strict": true }
+            })
+        );
+    }
+
+    #[test]
+    fn output_schema_name_is_used_when_set() {
+        let request = TextRequest::prompt("hello").with_output_schema(
+            crate::core::request::OutputSchema::new(json!({"type": "object"})).with_name("score"),
+        );
+        let json =
+            serde_json::to_value(text_request_to_openai("gpt-5.4", &request, false).unwrap())
+                .unwrap();
+
+        assert_eq!(json["response_format"]["json_schema"]["name"], "score");
+    }
+
+    #[test]
+    fn request_without_output_schema_has_no_response_format() {
+        let request = TextRequest::prompt("hello");
+        let json =
+            serde_json::to_value(text_request_to_openai("gpt-5.4", &request, false).unwrap())
+                .unwrap();
+
+        assert!(json.get("response_format").is_none());
     }
 
     #[test]

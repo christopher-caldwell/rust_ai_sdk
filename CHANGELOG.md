@@ -7,6 +7,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.0.8](https://github.com/christopher-caldwell/rust_ai_sdk/compare/v0.0.7...v0.0.8) - 2026-12-05
+
+### Added
+
+- `TextRequest::effort` / `Effort` (`Low` to `Max`), sent as Anthropic `output_config.effort`, OpenAI `reasoning_effort`, and Gemini `thinkingConfig.thinkingLevel`. Levels a provider has no equivalent for return `SdkError::Validation`. ([#6](https://github.com/christopher-caldwell/rust_ai_sdk/issues/6))
+- `TextRequest::output_schema` / `OutputSchema` to constrain replies to a JSON Schema, sent as Anthropic `output_config.format`, OpenAI `response_format` (strict), and Gemini `responseJsonSchema`. ([#7](https://github.com/christopher-caldwell/rust_ai_sdk/issues/7))
+
+### Changed
+
+- **Breaking:** `TextRequest` has new public fields `effort` and `output_schema`; struct literals need `..Default::default()`.
+- **Breaking:** `SdkError` keeps the underlying error as its `source()`.
+- **Breaking:** `MessageStreamOptions.temperature` is now `Option<f32>` and defaults to `None`, so no temperature is sent unless set.
+- Minimum supported Rust version is 1.86.
+
+### Fixed
+
+- Keep `FinishReason::Length` when a response cut off by the token limit contains tool calls.
+- Classify mid-stream SSE errors with provider and transport kind.
+- Build on the declared MSRV (removed let-chains).
+- Update locked dependencies flagged by `cargo audit`, and `async-trait` for clippy's `double_must_use` lint.
+
 ## [0.0.7](https://github.com/christopher-caldwell/rust_ai_sdk/compare/v0.0.6...v0.0.7) - 2026-07-12
 
 ### Added

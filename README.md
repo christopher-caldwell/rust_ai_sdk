@@ -65,6 +65,35 @@ async fn main() -> Result<(), SdkError> {
 (`Max` on OpenAI, `XHigh` or `Max` on Gemini) returns `SdkError::Validation`;
 a level the chosen model does not support comes back as the provider's error.
 
+### JSON output
+
+`.output_schema(schema)` constrains the reply to a JSON Schema. The reply
+still arrives as text in `TextResult::text`, now a JSON document:
+
+```rust
+let request = TextRequest::builder()
+    .prompt("Rate this message for spam from 0 to 10: ...")
+    .output_schema(serde_json::json!({
+        "type": "object",
+        "properties": { "score": { "type": "integer" } },
+        "required": ["score"],
+        "additionalProperties": false
+    }))
+    .build()?;
+
+let result = generate_text(&model, request).await?;
+let reply: serde_json::Value = serde_json::from_str(&result.text)?;
+```
+
+It is sent as Anthropic `output_config.format`, OpenAI `response_format`
+(`strict: true`), or Gemini `responseJsonSchema`. The schema is passed through
+unchanged, so each provider's schema limits (for example Anthropic and OpenAI
+strict mode both need `additionalProperties: false` on every object) are
+reported as provider errors. OpenAI requires a schema name; it defaults to
+`"response"`, and `OutputSchema::new(schema).with_name("score")` sets it. Other
+providers ignore the name. A reply that stops early (`FinishReason::Length`, or
+`Other("refusal")` from Anthropic) may not match the schema.
+
 For more info, see the detailed explanations in the
 [standalone examples](examples/standalone/README.md) and
 [chatbot example](examples/chatbot/README.md).

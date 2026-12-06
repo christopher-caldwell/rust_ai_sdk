@@ -1,5 +1,7 @@
 use std::collections::HashSet;
 
+use serde_json::Value;
+
 use super::tool::{ToolChoice, ToolDefinition};
 use super::{
     error::SdkError,
@@ -30,6 +32,47 @@ pub struct TextRequest {
     /// no equivalent for; a level the provider has but the chosen model does
     /// not support is reported by the provider API as a normal error.
     pub effort: Option<Effort>,
+    /// JSON Schema the reply must conform to.
+    ///
+    /// When set, the reply text in [`TextResult::text`](crate::core::result::TextResult::text)
+    /// is a JSON document matching the schema. The schema is passed to the
+    /// provider unchanged, so provider-specific schema limits are reported as
+    /// provider errors.
+    pub output_schema: Option<OutputSchema>,
+}
+
+/// JSON Schema that constrains the model's reply.
+///
+/// Sent as Anthropic `output_config.format`, OpenAI
+/// `response_format.json_schema` (with `strict: true`), and Gemini
+/// `responseJsonSchema`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct OutputSchema {
+    /// Optional schema name. Only OpenAI uses it; it defaults to `"response"`
+    /// there and is ignored by the other providers.
+    pub name: Option<String>,
+    /// The JSON Schema object.
+    pub schema: Value,
+}
+
+impl OutputSchema {
+    /// Create an output schema without a name.
+    pub fn new(schema: Value) -> Self {
+        Self { name: None, schema }
+    }
+
+    #[must_use]
+    /// Set the schema name (used by OpenAI only).
+    pub fn with_name(mut self, name: impl Into<String>) -> Self {
+        self.name = Some(name.into());
+        self
+    }
+}
+
+impl From<Value> for OutputSchema {
+    fn from(schema: Value) -> Self {
+        Self::new(schema)
+    }
 }
 
 /// Provider-neutral effort level.
@@ -127,10 +170,18 @@ impl TextRequest {
         self
     }
 
+    #[must_use]
+    /// Constrain the reply to a JSON Schema.
+    pub fn with_output_schema(mut self, schema: impl Into<OutputSchema>) -> Self {
+        self.output_schema = Some(schema.into());
+        self
+    }
+
     /// Validate request shape before sending it to a provider.
     pub fn validate(&self) -> Result<(), SdkError> {
         validate_request_has_messages(self)?;
         validate_generation_options(self)?;
+        validate_output_schema(self)?;
         validate_tool_definitions(self)?;
         validate_tool_choice(self)?;
         validate_message_sequence(self)?;
@@ -209,6 +260,13 @@ impl TextRequestBuilder {
         self
     }
 
+    #[must_use]
+    /// Constrain the reply to a JSON Schema.
+    pub fn output_schema(mut self, schema: impl Into<OutputSchema>) -> Self {
+        self.request.output_schema = Some(schema.into());
+        self
+    }
+
     /// Validate and build the request.
     pub fn build(self) -> Result<TextRequest, SdkError> {
         self.request.validate()?;
@@ -258,6 +316,26 @@ fn validate_generation_options(request: &TextRequest) -> Result<(), SdkError> {
                 "temperature must be a finite value between 0.0 and 2.0".to_string(),
             ));
         }
+    }
+
+    Ok(())
+}
+
+fn validate_output_schema(request: &TextRequest) -> Result<(), SdkError> {
+    let Some(output_schema) = &request.output_schema else {
+        return Ok(());
+    };
+
+    if !output_schema.schema.is_object() {
+        return Err(SdkError::Validation(
+            "output_schema must be a JSON object".to_string(),
+        ));
+    }
+
+    if matches!(&output_schema.name, Some(name) if name.trim().is_empty()) {
+        return Err(SdkError::Validation(
+            "output_schema name must not be empty when set".to_string(),
+        ));
     }
 
     Ok(())
@@ -538,6 +616,39 @@ mod tests {
         assert_eq!(request.tools.len(), 1);
         assert!(matches!(request.tool_choice, Some(ToolChoice::Auto)));
         assert_eq!(request.effort, Some(Effort::Low));
+    }
+
+    #[test]
+    fn builder_sets_output_schema() {
+        let request = TextRequest::builder()
+            .prompt("score this")
+            .output_schema(OutputSchema::new(json!({"type": "object"})).with_name("score"))
+            .build()
+            .unwrap();
+
+        let schema = request.output_schema.unwrap();
+        assert_eq!(schema.name.as_deref(), Some("score"));
+        assert_eq!(schema.schema, json!({"type": "object"}));
+    }
+
+    #[test]
+    fn validation_rejects_non_object_output_schema() {
+        let request = TextRequest::prompt("hello").with_output_schema(json!("not a schema"));
+
+        let error = request.validate().unwrap_err();
+
+        assert!(matches!(
+            error,
+            SdkError::Validation(message) if message.contains("output_schema")
+        ));
+    }
+
+    #[test]
+    fn validation_rejects_empty_output_schema_name() {
+        let request = TextRequest::prompt("hello")
+            .with_output_schema(OutputSchema::new(json!({"type": "object"})).with_name(" "));
+
+        assert!(request.validate().is_err());
     }
 
     #[test]
